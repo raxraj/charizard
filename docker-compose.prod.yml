@@ -1,0 +1,240 @@
+# Production Compose for Charizard on a single Oracle Ampere A1 VM.
+#
+# NETWORK ARCHITECTURE (containerised Caddy - do NOT mix with host Caddy)
+# ----------------------------------------------------------------------
+#   Internet -> Caddy container -> Strapi container -> PostgreSQL container
+#   * All three services share the explicit bridge network "charizard-net".
+#   * Caddy reaches Strapi at http://strapi:1337 (internal service name).
+#   * Strapi listens on 0.0.0.0:1337 INSIDE its container and publishes NO port.
+#   * PostgreSQL publishes NO port at all (5432 is never exposed).
+#   * Caddy is the only service publishing ports (80/443, plus 443/udp).
+#   * There is exactly one reverse proxy. Do not add another one.
+#
+# PERSISTENT STORAGE - ORACLE BLOCK VOLUME (explicit, never implicit)
+# ------------------------------------------------------------------
+#   Set CHARIZARD_DATA_ROOT in the gitignored .env to the mount point of a
+#   separately attached Oracle block volume, e.g. /mnt/charizard-data.
+#
+#   HOST PATH (on the block volume)            CONTAINER PATH
+#   ${CHARIZARD_DATA_ROOT}/postgres        ->  /var/lib/postgresql/data
+#   ${CHARIZARD_DATA_ROOT}/uploads         ->  /opt/app/public/uploads
+#   ${CHARIZARD_DATA_ROOT}/caddy/data      ->  /data          (Caddy TLS state)
+#   ${CHARIZARD_DATA_ROOT}/caddy/config    ->  /config        (Caddy config)
+#
+#   These are bind mounts, NOT Docker named volumes: a named volume would
+#   normally live under Docker's root directory on the VM boot disk. Docker
+#   named volumes are intentionally not used for production data here.
+#
+#   OPERATOR PRECONDITION (before first start):
+#     1. Attach and mount the Oracle block volume at CHARIZARD_DATA_ROOT
+#        (expected absolute path, e.g. /mnt/charizard-data).
+#     2. Create the sentinel file manually:
+#          touch ${CHARIZARD_DATA_ROOT}/.oracle-block-volume
+#     3. Optionally set BLOCK_VOLUME_UUID in .env to the filesystem UUID of the
+#        block volume; the gate will then verify it matches the mounted device.
+#   The data-gate service refuses to start unless ALL of these are true:
+#     - CHARIZARD_DATA_ROOT is an absolute, canonical host path
+#     - that path is an actual mount in the host mount table (/proc/mounts)
+#     - it is mounted from a block device, not the VM boot/root filesystem
+#     - the sentinel file exists on that mount
+#     - (if configured) the block-device UUID matches BLOCK_VOLUME_UUID
+#   No directory is created and no stateful service starts on any failure.
+#
+#   Ownership/permissions applied by data-gate (set recursively once at
+#   provisioning if directories already contain data):
+#     postgres  : UID/GID 70 (postgres in postgres:17-alpine), mode 0700
+#     uploads   : UID/GID 1000 (node),    mode 0750
+#     caddy/*   : root,                   default modes
+#
+# OPERATIONAL RULES
+# -----------------
+#   * Never use `docker compose down -v`. Use `down` (without -v) or `stop`.
+#   * Do NOT set DATABASE_URL in .env; the discrete DATABASE_* vars below win.
+#   * No data is copied, seeded, migrated or deleted by this file.
+#   * Backup and restore notes are at the end of this file.
+
+name: charizard
+
+services:
+  # One-shot safety gate. Must succeed before any stateful service starts.
+  data-gate:
+    image: alpine:3.21
+    restart: "no"
+    network_mode: none
+    environment:
+      EXPECTED_DATA_ROOT: ${CHARIZARD_DATA_ROOT:?CHARIZARD_DATA_ROOT must be set in .env}
+      # Optional; leave empty to skip the UUID comparison.
+      EXPECTED_FS_UUID: ${BLOCK_VOLUME_UUID:-}
+    volumes:
+      - ${CHARIZARD_DATA_ROOT:?}:/data
+      # Read-only view of the host's real mount table and UUID links.
+      - /proc/mounts:/host/proc/mounts:ro
+      - /dev/disk/by-uuid:/host/dev/by-uuid:ro
+    command:
+      - /bin/sh
+      - -c
+      - |-
+        set -eu
+
+        EXPECTED="$${EXPECTED_DATA_ROOT:?EXPECTED_DATA_ROOT missing}"
+        case "$$EXPECTED" in
+          /*) ;;
+          *) echo "FATAL: data root must be an absolute path, got: $$EXPECTED" >&2; exit 1 ;;
+        esac
+        case "$$EXPECTED" in
+          *..*|*//*) echo "FATAL: data root must be canonical (no '..' or '//'): $$EXPECTED" >&2; exit 1 ;;
+        esac
+
+        [ -r /host/proc/mounts ] || { echo "FATAL: host mount table unavailable" >&2; exit 1; }
+        root_src=$$(awk '$$2=="/"{print $$1; exit}' /host/proc/mounts)
+        mnt_src=$$(awk -v p="$$EXPECTED" '$$2==p{print $$1; exit}' /host/proc/mounts)
+        if [ -z "$$mnt_src" ]; then
+          echo "FATAL: $$EXPECTED is not a mounted filesystem on the host" >&2
+          exit 1
+        fi
+        case "$$mnt_src" in
+          /dev/*) ;;
+          *) echo "FATAL: $$EXPECTED is mounted from '$$mnt_src', not a block device" >&2; exit 1 ;;
+        esac
+        if [ "$$mnt_src" = "$$root_src" ]; then
+          echo "FATAL: $$EXPECTED resolves to the VM boot/root filesystem" >&2
+          exit 1
+        fi
+
+        if ! awk '$$2=="/data"{found=1} END{exit !found}' /proc/mounts; then
+          echo "FATAL: /data is not a mount inside the gate container" >&2
+          exit 1
+        fi
+
+        if [ -n "$${EXPECTED_FS_UUID:-}" ]; then
+          uuid_link="/host/dev/by-uuid/$$EXPECTED_FS_UUID"
+          if [ ! -L "$$uuid_link" ]; then
+            echo "FATAL: expected block-volume UUID not found on host: $$EXPECTED_FS_UUID" >&2
+            exit 1
+          fi
+          uuid_dev=$$(readlink -f "$$uuid_link")
+          if [ "$$uuid_dev" != "$$mnt_src" ]; then
+            echo "FATAL: block-volume UUID mismatch: $$uuid_dev != $$mnt_src" >&2
+            exit 1
+          fi
+        fi
+
+        if [ ! -f /data/.oracle-block-volume ]; then
+          echo "FATAL: sentinel /data/.oracle-block-volume is missing" >&2
+          echo "FATAL: refusing to initialise production data on the VM boot disk" >&2
+          exit 1
+        fi
+
+        mkdir -p /data/postgres /data/uploads /data/caddy/data /data/caddy/config
+        chown 70:70 /data/postgres
+        chmod 0700 /data/postgres
+        chown 1000:1000 /data/uploads
+        chmod 0750 /data/uploads
+        chown -R 0:0 /data/caddy
+        echo "Block-volume gate passed"
+
+  postgres:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:?POSTGRES_DB must be set in .env}
+      POSTGRES_USER: ${POSTGRES_USER:?POSTGRES_USER must be set in .env}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set in .env}
+    volumes:
+      - ${CHARIZARD_DATA_ROOT:?}/postgres:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 15s
+    depends_on:
+      data-gate:
+        condition: service_completed_successfully
+    # No ports: 5432 is reachable only on charizard-net.
+    networks:
+      - charizard-net
+
+  strapi:
+    image: ${CHARIZARD_IMAGE:-ghcr.io/raxraj/charizard:latest}
+    platform: linux/arm64
+    restart: unless-stopped
+    env_file:
+      # Gitignored, runtime-only secret injection. Never baked into the image.
+      - .env
+    environment:
+      NODE_ENV: production
+      # Strapi listens on all interfaces INSIDE the container.
+      HOST: 0.0.0.0
+      PORT: "1337"
+      DATABASE_CLIENT: postgres
+      # Internal Docker service name - never localhost.
+      DATABASE_HOST: postgres
+      DATABASE_PORT: "5432"
+    volumes:
+      - ${CHARIZARD_DATA_ROOT:?}/uploads:/opt/app/public/uploads
+    # No ports: Caddy is the only public entry point.
+    depends_on:
+      data-gate:
+        condition: service_completed_successfully
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test:
+        - CMD
+        - node
+        - -e
+        - "const http=require('http');const r=http.get('http://127.0.0.1:1337/_health',res=>process.exit(res.statusCode===204?0:1));r.on('error',()=>process.exit(1));r.setTimeout(8000,()=>{r.destroy();process.exit(1)});"
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 90s
+    networks:
+      - charizard-net
+
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    environment:
+      SITE_DOMAIN: ${SITE_DOMAIN:?SITE_DOMAIN must be set in .env}
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - ${CHARIZARD_DATA_ROOT:?}/caddy/data:/data
+      - ${CHARIZARD_DATA_ROOT:?}/caddy/config:/config
+    depends_on:
+      data-gate:
+        condition: service_completed_successfully
+      strapi:
+        condition: service_healthy
+    networks:
+      - charizard-net
+
+networks:
+  charizard-net:
+    driver: bridge
+
+# ---------------------------------------------------------------------------
+# BACKUP AND RESTORE REQUIREMENTS (run on the VM; never from inside the image)
+# ---------------------------------------------------------------------------
+# Database logical backup (streamed to a path outside the data root):
+#   docker compose -f docker-compose.prod.yml exec -T postgres \
+#     pg_dump -U "$POSTGRES_USER" -d "$POSTGRES_DB" -Fc > /backup/charizard-db.dump
+#
+# Uploads backup (dedicated directory on the block volume):
+#   tar czf /backup/charizard-uploads.tgz -C "${CHARIZARD_DATA_ROOT}/uploads" .
+#
+# Caddy TLS/config state is renewable; back it up only if you want to avoid
+# certificate re-issuance:
+#   tar czf /backup/charizard-caddy.tgz -C "${CHARIZARD_DATA_ROOT}/caddy" .
+#
+# Restore policy:
+#   - Restore the database dump into a NEW empty database in a staging stack.
+#   - Restore the uploads archive into a NEW empty directory and mount it in a
+#     staging stack before switching production.
+#   - Never delete, overwrite or seed live data as part of a restore drill.
+#   - Schedule and test restores; an untested backup is not a backup.
+# ---------------------------------------------------------------------------

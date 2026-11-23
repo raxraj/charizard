@@ -1,0 +1,54 @@
+# Dependencies are installed inside the image with npm ci.
+node_modules/
+
+# Version control and automation metadata.
+.git/
+.github/
+
+# Never copy any environment file (including templates) or secrets into the
+# build context.
+.env
+.env.*
+
+# Image build files and VCS metadata are not needed at runtime.
+Dockerfile
+.dockerignore
+.gitignore
+
+# Local agent/tool state and credentials.
+.commandcode/
+.freebuff/
+
+# Generated output - rebuilt by `npm run build` in the image.
+dist/
+.strapi/
+build/
+.cache/
+*.tsbuildinfo
+
+# Local database / dump files.
+*.db
+*.sqlite
+*.sqlite3
+*.sql
+.tmp/
+
+# Local media uploads (must never be baked into the image).
+public/uploads/
+
+# Tests, logs and local diagnostics.
+tests/
+test/
+__tests__/
+*.test.*
+*.spec.*
+*.log
+.strapi-updater.json
+.strapi-cloud.json
+
+# Documentation and local development files not needed at runtime.
+*.md
+docker-compose.yml
+docker-compose.*.yml
+.DS_Store
+Thumbs.db
