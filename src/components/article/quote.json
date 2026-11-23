@@ -1,0 +1,17 @@
+{
+  "collectionName": "components_article_quotes",
+  "info": {
+    "displayName": "Quote",
+    "description": "A blockquote with optional attribution."
+  },
+  "options": {},
+  "attributes": {
+    "content": {
+      "type": "text",
+      "required": true
+    },
+    "attribution": {
+      "type": "text"
+    }
+  }
+}

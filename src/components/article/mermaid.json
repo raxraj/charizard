@@ -1,0 +1,17 @@
+{
+  "collectionName": "components_article_mermaids",
+  "info": {
+    "displayName": "Mermaid",
+    "description": "A Mermaid diagram rendered from source code."
+  },
+  "options": {},
+  "attributes": {
+    "title": {
+      "type": "text"
+    },
+    "code": {
+      "type": "text",
+      "required": true
+    }
+  }
+}

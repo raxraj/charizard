@@ -1,0 +1,24 @@
+{
+  "collectionName": "components_article_videos",
+  "info": {
+    "displayName": "Video",
+    "description": "An embedded video from YouTube or Vimeo."
+  },
+  "options": {},
+  "attributes": {
+    "provider": {
+      "type": "enumeration",
+      "enum": ["YouTube", "Vimeo"],
+      "required": true
+    },
+    "url": {
+      "type": "string",
+      "required": true,
+      "regex": "^https?://.+",
+      "maxLength": 2048
+    },
+    "caption": {
+      "type": "text"
+    }
+  }
+}

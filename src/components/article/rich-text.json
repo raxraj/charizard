@@ -1,0 +1,14 @@
+{
+  "collectionName": "components_article_rich_texts",
+  "info": {
+    "displayName": "Rich Text",
+    "description": "A block of Markdown rich text for prose."
+  },
+  "options": {},
+  "attributes": {
+    "content": {
+      "type": "richtext",
+      "required": true
+    }
+  }
+}

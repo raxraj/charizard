@@ -1,0 +1,14 @@
+{
+  "collectionName": "components_article_tables",
+  "info": {
+    "displayName": "Table",
+    "description": "A Markdown table."
+  },
+  "options": {},
+  "attributes": {
+    "content": {
+      "type": "richtext",
+      "required": true
+    }
+  }
+}

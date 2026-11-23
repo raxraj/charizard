@@ -1,0 +1,24 @@
+{
+  "collectionName": "components_article_interactive_demos",
+  "info": {
+    "displayName": "Interactive Demo",
+    "description": "A safe, whitelisted interactive component driven by JSON configuration."
+  },
+  "options": {},
+  "attributes": {
+    "kind": {
+      "type": "enumeration",
+      "enum": ["architecture-diagram"],
+      "required": true
+    },
+    "config": {
+      "type": "json"
+    },
+    "title": {
+      "type": "text"
+    },
+    "caption": {
+      "type": "text"
+    }
+  }
+}
