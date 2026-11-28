@@ -1,4 +1,5 @@
-# Production Compose for Charizard on a single Oracle Ampere A1 VM.
+# Production Compose for Charizard on a single production VM (amd64 by default;
+# the GHCR image is also published for arm64).
 #
 # NETWORK ARCHITECTURE (containerised Caddy - do NOT mix with host Caddy)
 # ----------------------------------------------------------------------
@@ -156,8 +157,12 @@ services:
       - charizard-net
 
   strapi:
+    # GHCR publishes separate :latest-amd64 / :latest-arm64 images plus a
+    # multi-arch :latest that resolves to the pulling host's architecture.
+    # To pin arm64, set both CHARIZARD_IMAGE=ghcr.io/raxraj/charizard:latest-arm64
+    # and CHARIZARD_PLATFORM=linux/arm64 in .env.
     image: ${CHARIZARD_IMAGE:-ghcr.io/raxraj/charizard:latest}
-    platform: linux/arm64
+    platform: ${CHARIZARD_PLATFORM:-linux/amd64}
     restart: unless-stopped
     env_file:
       # Gitignored, runtime-only secret injection. Never baked into the image.

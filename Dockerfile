@@ -1,11 +1,12 @@
 # syntax=docker/dockerfile:1.7
 #
 # Production image for the Charizard Strapi 5 backend.
-# Target platform: linux/arm64 (Oracle Cloud Ampere A1).
+# Target platforms: linux/amd64 and linux/arm64 (both published to GHCR).
 #
 # Strapi does not publish an official image; this follows the production
 # multi-stage pattern from https://docs.strapi.io/cms/installation/docker
-# with the ARM64 Sharp workaround documented on the same page.
+# with Sharp's own prebuilt libvips binaries (required on arm64, harmless on
+# amd64).
 
 # ---------------------------------------------------------------------------
 # Build stage: install ALL dependencies (devDependencies are required to
@@ -13,8 +14,8 @@
 # ---------------------------------------------------------------------------
 FROM node:22-bookworm-slim AS build
 
-# Sharp must use its own prebuilt libvips binaries on ARM64. Debian slim
-# (glibc) is used rather than Alpine (musl) because the lockfile ships
+# Sharp must use its own prebuilt libvips binaries. Debian slim (glibc) is
+# used rather than Alpine (musl) because the lockfile ships linux-x64-gnu and
 # linux-arm64-gnu prebuilds for sharp, swc, rollup, lightningcss and
 # tailwindcss-oxide.
 ENV SHARP_IGNORE_GLOBAL_LIBVIPS=1

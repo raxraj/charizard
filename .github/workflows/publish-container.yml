@@ -21,7 +21,8 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      # ARM64 on an amd64 GitHub-hosted runner requires QEMU emulation.
+      # The arm64 image is built on an amd64 GitHub-hosted runner, so QEMU is
+      # still needed for that build. The amd64 build itself runs natively.
       - name: Set up QEMU
         uses: docker/setup-qemu-action@v3
 
@@ -36,14 +37,48 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Extract image metadata and tags
+      # Each architecture gets its own explicitly tagged image, so a host can
+      # pin either one (e.g. :latest-amd64 or :latest-arm64).
+      - name: Extract amd64 image metadata and tags
+        id: meta-amd64
+        uses: docker/metadata-action@v5
+        with:
+          images: ghcr.io/raxraj/charizard
+          tags: |
+            type=sha,format=long,prefix=,suffix=-amd64
+            type=raw,value=latest-amd64,enable=${{ github.event_name == 'push' && github.ref == 'refs/heads/master' }}
+
+      - name: Extract arm64 image metadata and tags
+        id: meta-arm64
+        uses: docker/metadata-action@v5
+        with:
+          images: ghcr.io/raxraj/charizard
+          tags: |
+            type=sha,format=long,prefix=,suffix=-arm64
+            type=raw,value=latest-arm64,enable=${{ github.event_name == 'push' && github.ref == 'refs/heads/master' }}
+
+      # Multi-arch tags: :latest and :<sha> resolve to the correct image for
+      # whichever architecture pulls them, without hiding the per-arch tags.
+      - name: Extract multi-arch manifest metadata and tags
         id: meta
         uses: docker/metadata-action@v5
         with:
           images: ghcr.io/raxraj/charizard
           tags: |
-            type=sha,format=long
+            type=sha,format=long,prefix=
             type=raw,value=latest,enable=${{ github.event_name == 'push' && github.ref == 'refs/heads/master' }}
+
+      - name: Build and push linux/amd64 image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: ./Dockerfile
+          platforms: linux/amd64
+          push: true
+          tags: ${{ steps.meta-amd64.outputs.tags }}
+          labels: ${{ steps.meta-amd64.outputs.labels }}
+          cache-from: type=gha,scope=amd64
+          cache-to: type=gha,mode=max,scope=amd64
 
       - name: Build and push linux/arm64 image
         uses: docker/build-push-action@v6
@@ -52,7 +87,26 @@ jobs:
           file: ./Dockerfile
           platforms: linux/arm64
           push: true
-          tags: ${{ steps.meta.outputs.tags }}
-          labels: ${{ steps.meta.outputs.labels }}
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+          tags: ${{ steps.meta-arm64.outputs.tags }}
+          labels: ${{ steps.meta-arm64.outputs.labels }}
+          cache-from: type=gha,scope=arm64
+          cache-to: type=gha,mode=max,scope=arm64
+
+      - name: Publish multi-architecture manifests
+        shell: bash
+        run: |
+          set -euo pipefail
+          IMAGE=ghcr.io/raxraj/charizard
+          SHA="${{ github.sha }}"
+
+          docker buildx imagetools create \
+            -t "$IMAGE:$SHA" \
+            "$IMAGE:$SHA-amd64" \
+            "$IMAGE:$SHA-arm64"
+
+          if [[ "${{ github.event_name }}" == "push" && "${{ github.ref }}" == "refs/heads/master" ]]; then
+            docker buildx imagetools create \
+              -t "$IMAGE:latest" \
+              "$IMAGE:latest-amd64" \
+              "$IMAGE:latest-arm64"
+          fi
