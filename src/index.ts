@@ -53,6 +53,16 @@ export default {
    * run jobs, or perform some special logic.
    */
   async bootstrap({ strapi }: { strapi: Core.Strapi }) {
+    if (process.env.NODE_ENV === 'production') {
+      if (!process.env.STRAPI_URL) {
+        strapi.log.error('[bootstrap] CRITICAL: STRAPI_URL environment variable is not set. Cannot run in production.');
+        throw new Error('Missing STRAPI_URL for Charizard deployment.');
+      }
+      if (!process.env.SITE_URL) {
+        strapi.log.error('[bootstrap] CRITICAL: SITE_URL environment variable is not set. Cannot run in production.');
+        throw new Error('Missing SITE_URL for Charizard deployment.');
+      }
+    }
     await ensurePublicReadPermissions(strapi);
   },
 };
